@@ -10,6 +10,9 @@
 # Env: UPDATE_INFORMATION  embedded for AppImageUpdate; also writes a .zsync,
 #                          e.g. "gh-releases-zsync|owner|repo|latest|*-x86_64.AppImage.zsync"
 #      APPIMAGETOOL        path to appimagetool (downloaded if unset and not on PATH)
+#      PLUGINS             space-separated .plugin files to bundle
+#      PLUGIN_API_DIR      dir with the plugin API (plugins.js, plugins-ui.js, plugins.css)
+#      STRIP               strip binary for the target architecture
 set -euo pipefail
 
 TARBALL="$(realpath "$1")"
@@ -49,6 +52,29 @@ done
 bin="$(find "$appdir/opt" -mindepth 3 -maxdepth 3 -type f -name DesktopEditors | head -1)"
 [ -n "$bin" ] || { echo "no opt/*/*/DesktopEditors in $TARBALL" >&2; exit 1; }
 app_rel="${bin#"$appdir"/}"; app_rel="${app_rel%/DesktopEditors}"   # opt/euro-office/euro-office
+
+# Bundled plugins: the release ships an empty editors/sdkjs-plugins. Each
+# .plugin (a zip with config.json, as published by ONLYOFFICE/onlyoffice.github.io)
+# goes into a folder named after its GUID; the plugin API its pages load as
+# ../v1/plugins.js goes into v1/.
+if [ -n "${PLUGINS:-}" ]; then
+    [ -n "${PLUGIN_API_DIR:-}" ] || { echo "PLUGINS needs PLUGIN_API_DIR (plugins.js, plugins-ui.js, plugins.css)" >&2; exit 1; }
+    plugdir="$appdir/$app_rel/editors/sdkjs-plugins"
+    mkdir -p "$plugdir/v1"
+    for f in plugins.js plugins-ui.js plugins.css; do
+        install -m 644 "$PLUGIN_API_DIR/$f" "$plugdir/v1/$f"
+    done
+    for p in $PLUGINS; do
+        tmp="$work/plugin"
+        rm -rf "$tmp"; mkdir -p "$tmp"
+        unzip -q "$p" -d "$tmp"
+        guid="$(grep -o -m1 '"guid"[^,]*' "$tmp/config.json" | grep -o '{[0-9A-Fa-f-]*}')"
+        [ -n "$guid" ] || { echo "no guid in $p" >&2; exit 1; }
+        rm -rf "${plugdir:?}/$guid"
+        mv "$tmp" "$plugdir/$guid"
+        echo "Bundled plugin $(basename "$p") as sdkjs-plugins/$guid"
+    done
+fi
 
 desktop="$(find "$appdir/usr/share/applications" -maxdepth 1 -name '*.desktop' | head -1)"
 [ -n "$desktop" ] || { echo "no desktop entry in $TARBALL" >&2; exit 1; }

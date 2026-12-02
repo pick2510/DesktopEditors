@@ -26,6 +26,12 @@ concurrency:
 
 env:
   UPSTREAM: Euro-Office/DesktopEditors
+  # Bundled plugins, pinned: ONLYOFFICE/onlyoffice.github.io release v0.0.122
+  # (Zotero 2.0.0) and the plugin API from the same commit. To update, change
+  # the tag/commit and the checksums together.
+  PLUGINS_REPO: ONLYOFFICE/onlyoffice.github.io
+  PLUGINS_TAG: v0.0.122
+  PLUGINS_COMMIT: 82f3349aaa9d6baa7201a4bf309d0763afd23cb8
 
 jobs:
   appimage:
@@ -79,9 +85,28 @@ jobs:
             -p '*-x86_64.tar.xz' -p '*-aarch64.tar.xz'
           ls -l dl
 
+      - name: Download plugins
+        if: steps.release.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p plugins/api
+          gh release download "$PLUGINS_TAG" -R "$PLUGINS_REPO" -D plugins -p zotero.plugin
+          for f in plugins.js plugins-ui.js plugins.css; do
+            curl -fsSL -o "plugins/api/$f" \
+              "https://raw.githubusercontent.com/$PLUGINS_REPO/$PLUGINS_COMMIT/sdkjs-plugins/v1/$f"
+          done
+          sha256sum -c <<'SUMS'
+          5f2ff58696c53d249d456aeeb38b54f70bed3e73ded95838f777021038a131ad  plugins/zotero.plugin
+          ae69fdbb8133ee8ee0df509788167a6ab5d1f6b0eeae1eb8a6f8c627bf79d3c1  plugins/api/plugins.js
+          4896dd856c75b7efb764447295582a3c0c93769c1f3b3574ac256f6bf33f6f5a  plugins/api/plugins-ui.js
+          d0fabc8d79c8c4fa677f399df7e433dea1c7f77bf33e0653c530b55367e08abd  plugins/api/plugins.css
+          SUMS
+
       - name: Build AppImages
         if: steps.release.outputs.build == 'true'
         run: |
+          export PLUGINS="$PWD/plugins/zotero.plugin" PLUGIN_API_DIR="$PWD/plugins/api"
           for t in dl/*.tar.xz; do
             arch="$(basename "$t" .tar.xz)"; arch="${arch##*-}"
             UPDATE_INFORMATION="gh-releases-zsync|${GITHUB_REPOSITORY%%/*}|${GITHUB_REPOSITORY#*/}|latest|*-$arch.AppImage.zsync" \
