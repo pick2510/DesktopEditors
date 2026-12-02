@@ -32,6 +32,20 @@ mkdir -p "$appdir"
 echo "Extracting $TARBALL"
 tar -xJf "$TARBALL" -C "$appdir"
 
+# The release binaries carry full debug info (libcef.so alone: 1.1 GB of
+# which ~900 MB is DWARF). Strip it like distribution packages do (dh_strip:
+# --strip-unneeded); that roughly halves the AppImage.
+if [ -z "${STRIP:-}" ]; then
+    if [ "$ARCH" = "$(uname -m)" ]; then STRIP=strip; else STRIP="$ARCH-linux-gnu-strip"; fi
+fi
+command -v "$STRIP" >/dev/null || { echo "$STRIP not found (set STRIP)" >&2; exit 1; }
+echo "Stripping debug info with $STRIP"
+find "$appdir" -type f -print0 | while IFS= read -r -d '' f; do
+    [ "$(head -c4 "$f" | od -An -c | tr -d ' ')" = '177ELF' ] || continue
+    chmod u+w "$f"
+    "$STRIP" --strip-unneeded "$f"
+done
+
 bin="$(find "$appdir/opt" -mindepth 3 -maxdepth 3 -type f -name DesktopEditors | head -1)"
 [ -n "$bin" ] || { echo "no opt/*/*/DesktopEditors in $TARBALL" >&2; exit 1; }
 app_rel="${bin#"$appdir"/}"; app_rel="${app_rel%/DesktopEditors}"   # opt/euro-office/euro-office
