@@ -1,0 +1,102 @@
+name: AppImage
+
+# Repackages each upstream Euro-Office/DesktopEditors release (its Linux
+# .tar.xz) as AppImage + .zsync and publishes them as a release of this
+# repository with the same tag. Nothing is compiled here.
+#
+# Runs daily; a release that already exists here is skipped. The AppImages
+# carry gh-releases-zsync update information pointing at this repository's
+# latest release, so AppImageUpdate fetches only the changed blocks.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream release tag to package (default latest)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appimage
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: Euro-Office/DesktopEditors
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Find upstream release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            # The latest release: neither draft nor prerelease.
+            tag="$(gh release view -R "$UPSTREAM" --json tagName --jq .tagName)"
+          fi
+          latest="$(gh release view -R "$UPSTREAM" --json tagName --jq .tagName)"
+          # Only upstream's latest release becomes "latest" here, which is
+          # what the AppImages' update information follows.
+          echo "latest=$([ "$tag" = "$latest" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "upstream: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "already published here, nothing to do"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: steps.release.outputs.build == 'true'
+        with:
+          sparse-checkout: build/linux/appimage.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Install packaging tools
+        if: steps.release.outputs.build == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsync
+
+      - name: Download upstream tarballs
+        if: steps.release.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          mkdir -p dl
+          gh release download "$TAG" -R "$UPSTREAM" -D dl \
+            -p '*-x86_64.tar.xz' -p '*-aarch64.tar.xz'
+          ls -l dl
+
+      - name: Build AppImages
+        if: steps.release.outputs.build == 'true'
+        run: |
+          for t in dl/*.tar.xz; do
+            arch="$(basename "$t" .tar.xz)"; arch="${arch##*-}"
+            UPDATE_INFORMATION="gh-releases-zsync|${GITHUB_REPOSITORY%%/*}|${GITHUB_REPOSITORY#*/}|latest|*-$arch.AppImage.zsync" \
+              build/linux/appimage.sh "$t" out
+            rm "$t"
+          done
+          ls -l out
+
+      - name: Publish release
+        if: steps.release.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          LATEST: ${{ steps.release.outputs.latest }}
+        run: |
+          gh release create "$TAG" out/* -R "$GITHUB_REPOSITORY" \
+            --title "$TAG" --latest="$LATEST" --target "$GITHUB_SHA" \
+            --notes "AppImage repackaging of the upstream release https://github.com/$UPSTREAM/releases/tag/$TAG"
